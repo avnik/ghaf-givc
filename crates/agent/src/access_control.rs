@@ -29,6 +29,7 @@ use crate::auth::SecurityInfo;
 #[derive(Clone)]
 pub struct Authorizer {
     policy_state: Arc<RwLock<(Arc<PolicySet>, Arc<CedarAuthorizer>)>>,
+    pool: DescriptorPool,
     type_source: EntityTypeName,
     type_action: EntityTypeName,
     type_module: EntityTypeName,
@@ -75,19 +76,14 @@ fn method_is_streaming(method: &prost_reflect::MethodDescriptor) -> bool {
     method.is_client_streaming() || method.is_server_streaming()
 }
 
-impl Authorizer {
-    /// # Errors
-    /// Fails if the policy file cannot be read or parsed.
-    pub fn new(policy_path: impl AsRef<Path>) -> anyhow::Result<Self> {
-        Self::from_str(&fs::read_to_string(policy_path.as_ref())?)
-    }
+impl FromStr for Authorizer {
+    type Err = anyhow::Error;
 
     /// # Errors
     /// Fails if the policy text cannot be parsed.
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(policy_text: &str) -> anyhow::Result<Self> {
+    fn from_str(policy_text: &str) -> Result<Self, Self::Err> {
         let policy_text = policy_text.replace("Command::", "Action::");
-        let policies = PolicySet::from_str(&policy_text)?;
+        let policies = policy_text.parse()?;
 
         Ok(Self {
             policy_state: Arc::new(RwLock::new((
@@ -97,7 +93,16 @@ impl Authorizer {
             type_source: EntityTypeName::from_str("Source")?,
             type_action: EntityTypeName::from_str("Action")?,
             type_module: EntityTypeName::from_str("Module")?,
+            pool: Self::descriptor_pool()?,
         })
+    }
+}
+
+impl Authorizer {
+    /// # Errors
+    /// Fails if the policy file cannot be read or parsed.
+    pub fn new(policy_path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        fs::read_to_string(policy_path.as_ref())?.parse()
     }
 
     /// # Errors
@@ -161,35 +166,30 @@ impl Authorizer {
         }
     }
 
-    fn pool_for_module(module_name: &str) -> Result<DescriptorPool, Status> {
-        let bytes = match module_name {
-            "systemd" => SYSTEMD_DESCRIPTOR,
-            "exec" => EXEC_DESCRIPTOR,
-            "policyadmin" => POLICYADMIN_DESCRIPTOR,
-            "locale" => LOCALE_DESCRIPTOR,
-            "stats" => STATS_DESCRIPTOR,
-            "notify" => NOTIFY_DESCRIPTOR,
-            "ctap" => CTAP_DESCRIPTOR,
-            "hwid" => HWID_DESCRIPTOR,
-            "socketproxy" => SOCKET_DESCRIPTOR,
-            "eventproxy" => EVENT_DESCRIPTOR,
-            "wifimanager" => WIFI_DESCRIPTOR,
-            "update" => UPDATE_DESCRIPTOR,
-            other => {
-                return Err(Status::invalid_argument(format!(
-                    "unsupported gRPC module for access control: {other}"
-                )));
-            }
-        };
-
-        DescriptorPool::decode(bytes)
-            .map_err(|err| Status::internal(format!("failed to decode descriptor pool: {err}")))
+    fn descriptor_pool() -> anyhow::Result<DescriptorPool> {
+        let mut pool = DescriptorPool::new();
+        [
+            SYSTEMD_DESCRIPTOR,
+            EXEC_DESCRIPTOR,
+            POLICYADMIN_DESCRIPTOR,
+            LOCALE_DESCRIPTOR,
+            STATS_DESCRIPTOR,
+            NOTIFY_DESCRIPTOR,
+            CTAP_DESCRIPTOR,
+            HWID_DESCRIPTOR,
+            SOCKET_DESCRIPTOR,
+            EVENT_DESCRIPTOR,
+            WIFI_DESCRIPTOR,
+            UPDATE_DESCRIPTOR,
+        ]
+        .into_iter()
+        .try_for_each(|desc| pool.decode_file_descriptor_set(desc))?;
+        Ok(pool)
     }
 
     fn request_context(&self, full_method: &str, body_bytes: &[u8]) -> Result<Value, Status> {
         let method_path = parse_grpc_method(full_method)?;
-        let pool = Self::pool_for_module(&method_path.module_name)?;
-        let Some(method) = method_descriptor(&pool, &method_path) else {
+        let Some(method) = method_descriptor(&self.pool, &method_path) else {
             return Ok(serde_json::json!({}));
         };
         if method_is_streaming(&method) {
@@ -244,8 +244,7 @@ impl RequestInterceptor for Authorizer {
             return Ok(HttpRequest::from_parts(parts, body));
         }
 
-        let pool = Self::pool_for_module(&method_path.module_name)?;
-        let Some(method) = method_descriptor(&pool, &method_path) else {
+        let Some(method) = method_descriptor(&self.pool, &method_path) else {
             self.authorize(&source, &path, serde_json::json!({}))?;
             return Ok(HttpRequest::from_parts(parts, body));
         };
@@ -278,7 +277,7 @@ mod tests {
 
     #[test]
     fn request_context_preserves_unit_name() {
-        let authorizer = Authorizer::from_str(POLICY).expect("authorizer");
+        let authorizer: Authorizer = POLICY.parse().expect("authorizer");
         let context = authorizer
             .request_context(
                 "/systemd.UnitControlService/StartApplication",
@@ -295,7 +294,7 @@ mod tests {
 
     #[test]
     fn request_context_decodes_grpc_framed_body() {
-        let authorizer = Authorizer::from_str(POLICY).expect("authorizer");
+        let authorizer: Authorizer = POLICY.parse().expect("authorizer");
         let payload = givc_common::pb::systemd::AppUnitRequest {
             unit_name: "app-vm.service".to_owned(),
             args: Vec::new(),
@@ -313,7 +312,7 @@ mod tests {
 
     #[test]
     fn update_descriptor_resolves_update_package_methods() {
-        let pool = Authorizer::pool_for_module("update").expect("update descriptor");
+        let pool = Authorizer::descriptor_pool().expect("valid pool");
         let service = pool
             .get_service_by_name("update.Update")
             .expect("update.Update service");
@@ -337,7 +336,7 @@ mod tests {
 
     #[test]
     fn update_unary_request_context_matches_go_proto_names() {
-        let authorizer = Authorizer::from_str(POLICY).expect("authorizer");
+        let authorizer: Authorizer = POLICY.parse().expect("authorizer");
 
         let discover = authorizer
             .request_context(
@@ -379,7 +378,7 @@ mod tests {
 
     #[test]
     fn all_streaming_update_requests_have_empty_context() {
-        let authorizer = Authorizer::from_str(POLICY).expect("authorizer");
+        let authorizer: Authorizer = POLICY.parse().expect("authorizer");
         let request = givc_common::pb::update::RegistryPullRequest {
             reference: "ghaf-dev".to_owned(),
             destination: "/tmp/update".to_owned(),
@@ -388,11 +387,11 @@ mod tests {
         }
         .encode_to_vec();
 
-        let pool = Authorizer::pool_for_module("update").expect("update descriptor");
         for method in ["Pull", "ImageInstall", "InstallCachix"] {
             let path = format!("/update.Update/{method}");
             let parsed = parse_grpc_method(&path).expect("method path");
-            let descriptor = method_descriptor(&pool, &parsed).expect("method descriptor");
+            let descriptor =
+                method_descriptor(&authorizer.pool, &parsed).expect("method descriptor");
             assert!(descriptor.is_server_streaming(), "{method} must stream");
             let context = authorizer
                 .request_context(&path, &request)
@@ -407,10 +406,9 @@ mod tests {
 
     #[test]
     fn policyadmin_client_streaming_context_is_empty() {
-        let authorizer = Authorizer::from_str(POLICY).expect("authorizer");
-        let pool = Authorizer::pool_for_module("policyadmin").expect("policyadmin descriptor");
+        let authorizer: Authorizer = POLICY.parse().expect("authorizer");
         let path = parse_grpc_method("/policyadmin.PolicyAdmin/StreamPolicy").expect("method");
-        let method = method_descriptor(&pool, &path).expect("StreamPolicy descriptor");
+        let method = method_descriptor(&authorizer.pool, &path).expect("StreamPolicy descriptor");
         assert!(method.is_client_streaming());
 
         let context = authorizer
@@ -418,21 +416,5 @@ mod tests {
             .expect("streaming method context");
 
         assert_eq!(context, serde_json::json!({}));
-    }
-
-    #[test]
-    fn wifi_descriptor_matches_wifimanager_module_name() {
-        let pool = Authorizer::pool_for_module("wifimanager").expect("wifi descriptor");
-        assert!(
-            pool.get_service_by_name("wifimanager.WifiService")
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn unsupported_module_fails_closed() {
-        let err =
-            Authorizer::pool_for_module("unknown").expect_err("unknown module must be rejected");
-        assert_eq!(err.code(), tonic::Code::InvalidArgument);
     }
 }
