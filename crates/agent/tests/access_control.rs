@@ -42,7 +42,7 @@ permit (
 
 #[test]
 fn update_policy_uses_request_fields_and_actual_wifi_module() {
-    let authorizer = Authorizer::from_str(UPDATE_POLICY).expect("authorizer");
+    let authorizer: Authorizer = UPDATE_POLICY.parse().expect("authorizer");
 
     authorizer
         .authorize(
@@ -72,7 +72,7 @@ fn update_policy_uses_request_fields_and_actual_wifi_module() {
 
 #[test]
 fn proxy_policy_allows_configured_event_and_socket_peers() {
-    let authorizer = Authorizer::from_str(PROXY_POLICY).expect("authorizer");
+    let authorizer: Authorizer = PROXY_POLICY.parse().expect("authorizer");
 
     authorizer
         .authorize(
@@ -92,7 +92,7 @@ fn proxy_policy_allows_configured_event_and_socket_peers() {
 
 #[test]
 fn proxy_policy_denies_unconfigured_peers_and_cross_module_access() {
-    let authorizer = Authorizer::from_str(PROXY_POLICY).expect("authorizer");
+    let authorizer: Authorizer = PROXY_POLICY.parse().expect("authorizer");
 
     for (peer, method) in [
         ("evil-vm", "/eventproxy.EventService/RegisterDevice"),
@@ -108,7 +108,7 @@ fn proxy_policy_denies_unconfigured_peers_and_cross_module_access() {
 
 #[tokio::test]
 async fn proxy_interceptor_denies_unconfigured_peer_before_handling_rpc() {
-    let authorizer = Authorizer::from_str(PROXY_POLICY).expect("authorizer");
+    let authorizer: Authorizer = PROXY_POLICY.parse().expect("authorizer");
     let request = http::Request::builder()
         .uri("/eventproxy.EventService/RegisterDevice")
         .extension(givc_agent::auth::SecurityInfo::disabled())
@@ -125,7 +125,7 @@ async fn proxy_interceptor_denies_unconfigured_peer_before_handling_rpc() {
 
 #[test]
 fn authorizer_allows_matching_principal_and_unit_name() {
-    let authorizer = Authorizer::from_str(POLICY).expect("authorizer");
+    let authorizer: Authorizer = POLICY.parse().expect("authorizer");
 
     authorizer
         .authorize(
@@ -138,7 +138,7 @@ fn authorizer_allows_matching_principal_and_unit_name() {
 
 #[test]
 fn authorizer_denies_wrong_unit_name() {
-    let authorizer = Authorizer::from_str(POLICY).expect("authorizer");
+    let authorizer: Authorizer = POLICY.parse().expect("authorizer");
 
     let err = authorizer
         .authorize(
