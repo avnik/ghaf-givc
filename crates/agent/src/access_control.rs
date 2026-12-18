@@ -35,14 +35,14 @@ pub struct Authorizer {
     type_module: EntityTypeName,
 }
 
-struct GrpcMethod {
-    module_name: String,
-    service_name: String,
-    grpc_service: String,
-    method_name: String,
+struct GrpcMethod<'a> {
+    module_name: &'a str,
+    service_name: &'a str,
+    grpc_service: &'a str,
+    method_name: &'a str,
 }
 
-fn parse_grpc_method(full_method: &str) -> Result<GrpcMethod, Status> {
+fn parse_grpc_method(full_method: &str) -> Result<GrpcMethod<'_>, Status> {
     let trimmed_method = full_method.trim_start_matches('/');
     let Some((service_name, method_name)) = trimmed_method.rsplit_once('/') else {
         return Err(Status::invalid_argument(format!(
@@ -56,10 +56,10 @@ fn parse_grpc_method(full_method: &str) -> Result<GrpcMethod, Status> {
     };
 
     Ok(GrpcMethod {
-        module_name: module_name.to_owned(),
-        service_name: service_name.to_owned(),
-        grpc_service: grpc_service.to_owned(),
-        method_name: method_name.to_owned(),
+        module_name: module_name,
+        service_name: service_name,
+        grpc_service: grpc_service,
+        method_name: method_name,
     })
 }
 
@@ -122,7 +122,7 @@ impl Authorizer {
         if let Some(map) = context_json.as_object_mut() {
             map.insert(
                 "service".to_owned(),
-                Value::String(method.grpc_service.clone()),
+                Value::String(method.grpc_service.to_owned()),
             );
         }
 
